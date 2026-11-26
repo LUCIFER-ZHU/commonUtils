@@ -1,0 +1,1653 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<meta name="theme-color" content="#0f172a">
+<title>发票查重</title>
+<!--
+  ============================================================
+  发票扫码查重 + CSV 导出（纯前端 · 无后端 · 无数据库）
+  ============================================================
+  数据只存在本机浏览器的 IndexedDB 里。
+  真正的账本是你手动导出的 backup-*.json —— 请定期备份。
+
+  换设备：旧机「更多 → 备份 JSON」→ 传到新机 →「更多 → 从备份恢复」
+  换域名：改域名前必须先备份（IndexedDB 跟着域名走，换域名等于空库）
+
+  注意：没有设置 apple-mobile-web-app-capable，是为了让页面留在 Safari
+  里运行 —— iOS 17.5~18.x 的「主屏幕 Web App」模式下相机存在已知故障。
+  ============================================================
+-->
+<style>
+  :root{
+    --bg:#f5f6f8; --card:#fff; --line:#e5e7eb; --text:#111827; --muted:#6b7280;
+    --brand:#2563eb; --ok:#0f9d58; --warn:#d97706; --bad:#dc2626;
+    --safe-top:env(safe-area-inset-top,0px);
+    --safe-bottom:env(safe-area-inset-bottom,0px);
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--text)}
+  body{
+    font:16px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    touch-action:manipulation;
+    overscroll-behavior-y:contain;
+  }
+  button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+  input{font:inherit}
+  .hidden{display:none!important}
+
+  /* ---------- 顶栏 ---------- */
+  header{
+    position:sticky;top:0;z-index:20;
+    padding:calc(var(--safe-top) + 10px) 16px 8px;
+    background:rgba(245,246,248,.92);
+    backdrop-filter:saturate(180%) blur(12px);
+    -webkit-backdrop-filter:saturate(180%) blur(12px);
+    border-bottom:1px solid var(--line);
+  }
+  .head-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+  h1{font-size:18px;margin:0;font-weight:650;letter-spacing:.5px}
+  .head-total{font-size:13px;color:var(--muted)}
+  .stats{display:flex;gap:8px;margin-top:10px}
+  .stat{flex:1;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+  .stat-k{font-size:11px;color:var(--muted);white-space:nowrap}
+  .stat-v{font-size:17px;font-weight:650;font-variant-numeric:tabular-nums;margin-top:2px}
+  .stat-v.net{color:#0e7490}
+  .stat-v.gross{color:#7c3aed}
+
+  /* ---------- 提示条 ---------- */
+  .banner{
+    margin:10px 12px 0;padding:10px 12px;border-radius:10px;
+    font-size:13px;display:flex;gap:8px;align-items:flex-start;line-height:1.45;
+  }
+  .banner button{color:var(--brand);font-weight:600;white-space:nowrap}
+  .banner.warn{background:#fffbeb;border:1px solid #fde68a;color:#92400e}
+  .banner.err{background:#fef2f2;border:1px solid #fecaca;color:#991b1b}
+
+  /* ---------- 标签页 / 搜索 ---------- */
+  nav.tabs{display:flex;gap:6px;padding:10px 12px 0;overflow-x:auto}
+  nav.tabs button{
+    padding:7px 14px;border-radius:999px;font-size:14px;white-space:nowrap;
+    background:var(--card);border:1px solid var(--line);color:var(--muted);
+  }
+  nav.tabs button.on{background:var(--text);border-color:var(--text);color:#fff}
+  .searchwrap{padding:10px 12px 0}
+  .searchwrap input{
+    width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;
+    background:var(--card);font-size:16px;outline:none;
+  }
+  .searchwrap input:focus{border-color:var(--brand)}
+
+  /* ---------- 列表 ---------- */
+  main{padding:10px 12px calc(120px + var(--safe-bottom))}
+  .empty{padding:56px 16px;text-align:center;color:var(--muted);font-size:14px;line-height:1.8}
+  .row{
+    background:var(--card);border:1px solid var(--line);border-radius:12px;
+    padding:11px 12px;margin-bottom:8px;position:relative;
+    display:flex;gap:10px;align-items:flex-start;
+  }
+  .row.tomb{opacity:.55}
+  .row .grow{flex:1;min-width:0}
+  .row .amt{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.2px}
+  .row .no{
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;
+    color:#374151;margin-top:2px;word-break:break-all;
+  }
+  .row .meta{font-size:11.5px;color:var(--muted);margin-top:3px;display:flex;gap:8px;flex-wrap:wrap}
+  .badge{
+    display:inline-block;font-size:10.5px;padding:1px 6px;border-radius:6px;
+    border:1px solid var(--line);background:#f9fafb;color:var(--muted);
+  }
+  .badge.gross{background:#f5f3ff;border-color:#ddd6fe;color:#6d28d9}
+  .badge.net{background:#ecfeff;border-color:#a5f3fc;color:#0e7490}
+  .badge.warn{background:#fef3c7;border-color:#fde68a;color:#92400e}
+  .row .acts{display:flex;flex-direction:column;gap:6px;align-items:flex-end}
+  .iconbtn{
+    font-size:12px;padding:5px 9px;border-radius:8px;border:1px solid var(--line);
+    background:#fff;color:var(--muted);white-space:nowrap;
+  }
+  .iconbtn.danger{color:var(--bad);border-color:#fecaca;background:#fff5f5}
+  .iconbtn.primary{color:var(--brand);border-color:#bfdbfe;background:#eff6ff}
+  .more{display:block;width:100%;padding:12px;margin-top:4px;border-radius:10px;border:1px dashed var(--line);color:var(--muted);background:#fff}
+
+  /* ---------- 底部操作栏 ---------- */
+  .toolbar{
+    position:fixed;left:0;right:0;bottom:0;z-index:30;
+    padding:8px 12px calc(8px + var(--safe-bottom));
+    background:rgba(255,255,255,.94);
+    backdrop-filter:saturate(180%) blur(12px);
+    -webkit-backdrop-filter:saturate(180%) blur(12px);
+    border-top:1px solid var(--line);
+    display:flex;gap:8px;
+  }
+  .toolbar button{
+    flex:1;padding:13px 8px;border-radius:12px;font-size:15px;font-weight:600;
+    background:#eef2f7;color:#374151;
+  }
+  .toolbar button.primary{background:var(--brand);color:#fff;flex:1.6}
+  .toolbar button:active{transform:scale(.98)}
+  .toolbar button:disabled{opacity:.5}
+
+  /* ---------- 扫码全屏 ---------- */
+  .overlay{
+    position:fixed;inset:0;z-index:50;background:#000;
+    display:flex;flex-direction:column;
+  }
+  .overlay video{flex:1;width:100%;height:100%;object-fit:cover;background:#000}
+  .ov-top{
+    position:absolute;top:0;left:0;right:0;z-index:2;
+    padding:calc(var(--safe-top) + 10px) 14px 10px;
+    display:flex;justify-content:space-between;align-items:center;
+    background:linear-gradient(to bottom,rgba(0,0,0,.65),transparent);
+  }
+  .ov-top .t{color:#fff;font-size:14px;opacity:.9}
+  .ov-btn{
+    color:#fff;font-size:14px;padding:8px 14px;border-radius:999px;
+    background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.28);
+  }
+  .ov-btn.on{background:#fbbf24;color:#111;border-color:#fbbf24}
+  .ov-frame{
+    position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);
+    width:min(72vw,320px);aspect-ratio:1/1;z-index:1;pointer-events:none;
+  }
+  .ov-frame .c{position:absolute;width:26px;height:26px;border:2.5px solid #38bdf8}
+  .ov-frame .c1{left:0;top:0;border-right:0;border-bottom:0;border-radius:4px 0 0 0}
+  .ov-frame .c2{right:0;top:0;border-left:0;border-bottom:0;border-radius:0 4px 0 0}
+  .ov-frame .c3{left:0;bottom:0;border-right:0;border-top:0;border-radius:0 0 0 4px}
+  .ov-frame .c4{right:0;bottom:0;border-left:0;border-top:0;border-radius:0 0 4px 0}
+  .ov-hint{
+    position:absolute;left:0;right:0;top:calc(42% + min(36vw,160px) + 14px);
+    text-align:center;color:#fff;font-size:13px;opacity:.85;z-index:1;
+  }
+  .ov-bottom{
+    position:absolute;bottom:0;left:0;right:0;z-index:2;
+    padding:12px 12px calc(14px + var(--safe-bottom));
+    display:flex;gap:8px;
+    background:linear-gradient(to top,rgba(0,0,0,.7),transparent);
+  }
+  .ov-bottom button{
+    flex:1;padding:12px 6px;border-radius:12px;font-size:14px;font-weight:600;color:#fff;
+    background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.26);
+  }
+  /* 扫码反馈：小卡片，不遮挡取景框，方便连续扫 */
+  .ov-flash{
+    position:absolute;left:12px;right:12px;z-index:4;pointer-events:none;
+    top:calc(var(--safe-top) + 62px);
+    border-radius:14px;padding:12px 14px;
+    color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.28);
+    transition:opacity .18s,transform .18s;
+  }
+  .ov-flash.ok{background:rgba(15,157,88,.95)}
+  .ov-flash.dup{background:rgba(220,38,38,.95)}
+  .ov-flash.err{background:rgba(217,119,6,.95)}
+  .ov-flash .msg{font-size:13.5px;line-height:1.5;text-align:center}
+  .ov-flash .msg b{display:block;font-size:17px;margin-bottom:3px}
+
+  /* ---------- 底部弹层 ---------- */
+  .sheet-mask{
+    position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.42);
+    display:flex;align-items:flex-end;
+  }
+  .sheet{
+    width:100%;max-height:86vh;overflow:auto;background:#fff;
+    border-radius:18px 18px 0 0;padding:8px 16px calc(18px + var(--safe-bottom));
+    animation:up .22s ease-out;
+  }
+  @keyframes up{from{transform:translateY(30px);opacity:.6}to{transform:none;opacity:1}}
+  .sheet .grab{width:38px;height:4px;border-radius:2px;background:#d1d5db;margin:6px auto 12px}
+  .sheet h2{font-size:16px;margin:0 0 4px}
+  .sheet .sub{font-size:12.5px;color:var(--muted);margin-bottom:14px}
+  .sheet .item{
+    width:100%;text-align:left;padding:13px 2px;border-bottom:1px solid var(--line);
+    display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:15px;
+  }
+  .sheet .item:last-of-type{border-bottom:0}
+  .sheet .item small{color:var(--muted);font-size:12px;display:block;margin-top:2px}
+  .sheet .item.danger{color:var(--bad)}
+  .sheet .close{width:100%;margin-top:14px;padding:13px;border-radius:12px;background:#eef2f7;font-weight:600}
+  .kv{display:flex;justify-content:space-between;gap:14px;padding:9px 0;border-bottom:1px solid var(--line);font-size:14px}
+  .kv .k{color:var(--muted);flex:none}
+  .kv .v{text-align:right;word-break:break-all;font-variant-numeric:tabular-nums}
+  .kv:last-child{border-bottom:0}
+  .rawbox{
+    margin-top:10px;padding:10px;border-radius:8px;background:#f3f4f6;
+    font-family:ui-monospace,Menlo,monospace;font-size:11.5px;word-break:break-all;color:#374151;
+  }
+
+  /* ---------- Toast ---------- */
+  #toast{
+    position:fixed;left:50%;bottom:calc(96px + var(--safe-bottom));transform:translateX(-50%);
+    z-index:80;background:rgba(17,24,39,.94);color:#fff;
+    padding:10px 16px;border-radius:10px;font-size:13.5px;max-width:88vw;
+    display:flex;align-items:center;gap:12px;
+    transition:opacity .2s,transform .2s;
+  }
+  #toast.hide{opacity:0;transform:translateX(-50%) translateY(8px);pointer-events:none}
+  #toast button{color:#93c5fd;font-weight:700;white-space:nowrap}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="head-row">
+    <h1>发票查重</h1>
+    <span class="head-total" id="headTotal">—</span>
+  </div>
+  <div class="stats">
+    <div class="stat">
+      <div class="stat-k">待报销张数</div>
+      <div class="stat-v" id="statCount">0</div>
+    </div>
+    <div class="stat">
+      <div class="stat-k">含税合计（数字电票）</div>
+      <div class="stat-v gross" id="statGross">¥0.00</div>
+    </div>
+    <div class="stat">
+      <div class="stat-k">不含税合计（传统票）</div>
+      <div class="stat-v net" id="statNet">¥0.00</div>
+    </div>
+  </div>
+</header>
+
+<div id="backupTip" class="banner warn hidden">
+  <div style="flex:1" id="backupTipText"></div>
+  <button id="btnBackupNow">立即备份</button>
+</div>
+<div id="mixTip" class="banner warn hidden">
+  <div style="flex:1">上面两行合计数口径不同（含税 / 不含税），<b>不能直接相加</b>。报销请按含税口径，或导出 CSV 后在表格里核对。</div>
+</div>
+<div id="errTip" class="banner err hidden">
+  <div style="flex:1" id="errTipText"></div>
+</div>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="pending" class="on">待报销</button>
+  <button data-tab="archived">已归档</button>
+  <button data-tab="trash">回收站</button>
+</nav>
+
+<div class="searchwrap">
+  <input id="q" type="search" placeholder="搜索发票号码 / 代码 / 日期" autocomplete="off" enterkeyhint="search">
+</div>
+
+<main id="list"></main>
+
+<div class="toolbar">
+  <button class="primary" id="btnScan">扫码录入</button>
+  <button id="btnExport">导出 CSV</button>
+  <button id="btnMore">更多</button>
+</div>
+
+<!-- ==================== 扫码全屏 ==================== -->
+<div id="scanner" class="overlay hidden">
+  <video id="video" playsinline webkit-playsinline muted autoplay></video>
+  <div class="ov-top">
+    <span class="t" id="scanStatus">准备中…</span>
+    <button class="ov-btn" id="btnTorch" style="display:none">手电筒</button>
+    <button class="ov-btn" id="btnCloseScan">关闭</button>
+  </div>
+  <div class="ov-frame">
+    <i class="c c1"></i><i class="c c2"></i><i class="c c3"></i><i class="c c4"></i>
+  </div>
+  <div class="ov-hint">让发票左上角二维码占满框内</div>
+  <div class="ov-bottom">
+    <button id="btnRetryCam" class="hidden" style="background:rgba(251,191,36,.9);color:#111;border-color:#fbbf24">重试相机</button>
+    <button id="btnPhoto">从相册识别</button>
+    <button id="btnPaste">手动粘贴</button>
+  </div>
+  <div id="flash" class="ov-flash hidden"></div>
+</div>
+<input id="fileInput" type="file" accept="image/*" class="hidden">
+
+<!-- ==================== 通用弹层 ==================== -->
+<div id="sheetMask" class="sheet-mask hidden">
+  <div class="sheet" id="sheetBody"></div>
+</div>
+
+<div id="toast" class="hide"><span id="toastText"></span><button id="toastAction" class="hidden"></button></div>
+
+<script>
+/* ============================================================
+   0. 配置
+   ============================================================ */
+const CONFIG = {
+  DB_NAME: 'invoice-scan-v1',
+  DB_VERSION: 1,
+  STORE: 'invoices',
+
+  // 扫码引擎（自建扫描循环，仅用它的解码能力）
+  SCANNER_ENTRIES: [
+    { url: 'https://cdn.jsdelivr.net/npm/barcode-detector@3.2.5/dist/iife/ponyfill.min.js',
+      wasm: 'https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.8/dist/reader/' },
+    { url: 'https://fastly.jsdelivr.net/npm/barcode-detector@3.2.5/dist/iife/ponyfill.min.js',
+      wasm: 'https://fastly.jsdelivr.net/npm/zxing-wasm@3.1.8/dist/reader/' },
+    { url: 'https://unpkg.com/barcode-detector@3.2.5/dist/iife/ponyfill.min.js',
+      wasm: 'https://unpkg.com/zxing-wasm@3.1.8/dist/reader/' },
+  ],
+
+  SCAN_INTERVAL: 130,   // 每帧解码间隔 ms
+  COOLDOWN: 2500,       // 同一二维码冷却 ms
+  BACKUP_DAYS: 3,       // 超过几天提示备份
+  BACKUP_COUNT: 5,      // 或者超过几笔未备份
+  PAGE_SIZE: 300,       // 列表每次渲染条数
+};
+
+/* ============================================================
+   1. 小工具
+   ============================================================ */
+const $ = (sel, root) => (root || document).querySelector(sel);
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+};
+const esc = (s) => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+function pad2(n) { return String(n).padStart(2, '0'); }
+function fmtDateTime(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+function fmtDateOnly(s) {
+  const t = String(s || '');
+  if (/^\d{8}$/.test(t)) return `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6, 8)}`;
+  return t || '—';
+}
+/* 金额一律用整数分做运算，避免浮点误差 */
+function toCents(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!s || !/^-?\d+(\.\d+)?$/.test(s)) return null;
+  const neg = s.startsWith('-');
+  const [i, f = ''] = (neg ? s.slice(1) : s).split('.');
+  const rest = f.slice(2);
+  let cents = Number(i) * 100 + Number((f + '00').slice(0, 2));
+  if (rest && Number(rest[0]) >= 5) cents += 1;   // 第三位小数四舍五入
+  return neg ? -cents : cents;
+}
+function fromCents(c) {
+  const neg = c < 0;
+  const a = Math.abs(c);
+  return (neg ? '-' : '') + Math.floor(a / 100) + '.' + pad2(a % 100);
+}
+function money(cents) {
+  if (cents == null) return '—';
+  return '¥' + fromCents(cents);
+}
+function kindLabel(k) {
+  return k === 'gross' ? '含税' : k === 'net' ? '不含税' : '未知';
+}
+
+/* ============================================================
+   2. 发票二维码解析
+   ------------------------------------------------------------
+   真实码制（来自实际扫码结果）：
+
+   传统票（8 位号，金额=不含税金额，可能为空）
+     01,10,032002300111,12345678,100.00,20261125,校验码,随机码
+
+   数电紧凑 6 段（20 位号，金额=价税合计）  ← 最常见
+     01,32,23922000000015868252,0.94,20230804,22D4
+
+   数电 8 段（第 3 段空代码，20 位号）
+     01,32,,24118999111000010898,770.00,20240412,,0134
+
+   所以：绝不能按下标硬取。用「20 位号码锚点」自适应定位。
+   ============================================================ */
+const RE_NO20 = /^\d{20}$/;
+const RE_NO8 = /^\d{8}$/;
+const RE_DATE = /^(?:19|20)\d{6}$/;
+const RE_AMOUNT = /^\d+(?:\.\d{1,2})?$/;
+const RE_CODE = /^\d{10,12}$/;
+
+function looksAmount(v) { return v === '' || v == null || RE_AMOUNT.test(v); }
+function looksCode(v) { return v === '' || v == null || RE_CODE.test(v); }
+
+function parseInvoiceQR(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return { ok: false, reason: '内容为空' };
+
+  // 数电票/部分 PDF 里的二维码是查验链接或短码，不是明文
+  if (!s.includes(',')) {
+    if (/^https?:\/\//i.test(s)) {
+      return { ok: false, reason: '这是发票查验链接，不是二维码明文。\n请点「手动粘贴」输入明文，或扫纸票左上角二维码。' };
+    }
+    if (/qrcode_id=/i.test(s)) {
+      return { ok: false, reason: '这是动态查验码，不含发票字段。\n请点「手动粘贴」输入二维码明文。' };
+    }
+    return { ok: false, reason: '不是发票二维码明文（缺少逗号分隔）。' };
+  }
+
+  const p = s.split(',').map((x) => x.trim());
+  if (p.length < 4) return { ok: false, reason: `有效字段太少（只解析到 ${p.length} 段）。` };
+
+  const ver = p[0] || '';
+  if (ver !== '01') return { ok: false, reason: `版本标识不是 01（实际「${ver}」），可能不是标准发票码。` };
+
+  // ---- 定位发票号码 ----
+  let noIdx = -1;
+  let mode = '';
+
+  if (RE_NO20.test(p[2] || '')) { noIdx = 2; mode = 'digital-short'; }
+  else if (RE_NO20.test(p[3] || '')) { noIdx = 3; mode = 'digital-long'; }
+  else if (RE_NO8.test(p[3] || '') && looksCode(p[2] || '')) { noIdx = 3; mode = 'paper'; }
+  else {
+    // 兜底扫描（应对字段顺序变化/前面有空段）
+    for (let i = 2; i < p.length; i++) {
+      if (RE_NO20.test(p[i] || '') && looksAmount(p[i + 1]) && RE_DATE.test(p[i + 2] || '')) {
+        noIdx = i; mode = 'digital-scan'; break;
+      }
+    }
+    if (noIdx < 0) {
+      for (let i = 2; i < p.length; i++) {
+        if (RE_NO8.test(p[i] || '') && looksCode(p[i - 1] || '')
+            && looksAmount(p[i + 1]) && RE_DATE.test(p[i + 2] || '')) {
+          noIdx = i; mode = 'paper-scan'; break;
+        }
+      }
+    }
+  }
+  if (noIdx < 0) {
+    return { ok: false, reason: '未识别到发票号码（应为 8 位或 20 位数字）。\n请确认扫的是发票左上角二维码。' };
+  }
+
+  const invoice_no = p[noIdx];
+  const invoice_code = noIdx >= 3 ? (p[noIdx - 1] || '') : '';
+  const amountRaw = p[noIdx + 1] == null ? '' : p[noIdx + 1];
+  const dateRaw = p[noIdx + 2] == null ? '' : p[noIdx + 2];
+
+  // 代码不是空就必须像代码
+  if (invoice_code && !RE_CODE.test(invoice_code)) {
+    return { ok: false, reason: `发票代码格式异常（「${invoice_code}」），可能扫错了码。` };
+  }
+  // 金额可以为空（传统普票常见），但非空必须合法
+  if (amountRaw !== '' && !RE_AMOUNT.test(amountRaw)) {
+    return { ok: false, reason: `金额格式异常（「${amountRaw}」）。` };
+  }
+  if (!RE_DATE.test(dateRaw)) {
+    return { ok: false, reason: `开票日期格式异常（「${dateRaw}」，应为 YYYYMMDD）。` };
+  }
+
+  // 金额口径：20 位号（数电/电子客票）= 价税合计；8 位号（传统票）= 不含税金额
+  let amount_kind = 'unknown';
+  if (amountRaw !== '') amount_kind = invoice_no.length === 20 ? 'gross' : 'net';
+
+  return {
+    ok: true,
+    data: {
+      invoice_no,
+      invoice_code,
+      invoice_type: /^\d{2,4}$/.test(p[1] || '') ? p[1] : '',
+      amount: amountRaw === '' ? '' : Number(amountRaw).toFixed(2),
+      amount_kind,
+      invoice_date: dateRaw,
+      raw_code: s,
+      parse_mode: mode,
+    },
+  };
+}
+
+/* ============================================================
+   3. IndexedDB（极简封装）
+   ============================================================ */
+let db = null;
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(CONFIG.DB_NAME, CONFIG.DB_VERSION);
+    req.onupgradeneeded = () => {
+      const d = req.result;
+      if (!d.objectStoreNames.contains(CONFIG.STORE)) {
+        const st = d.createObjectStore(CONFIG.STORE, { keyPath: 'key' });
+        st.createIndex('created_at', 'created_at');
+        st.createIndex('id', 'id', { unique: true });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function withStore(mode, fn) {
+  return new Promise((resolve, reject) => {
+    const t = db.transaction(CONFIG.STORE, mode);
+    const st = t.objectStore(CONFIG.STORE);
+    let out;
+    try { const req = fn(st); req.onsuccess = () => { out = req.result; }; }
+    catch (e) { reject(e); return; }
+    t.oncomplete = () => resolve(out);
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error || new Error('事务被中止'));
+  });
+}
+
+const dbGetAll = () => withStore('readonly', (st) => st.getAll());
+const dbPut = (rec) => withStore('readwrite', (st) => st.put(rec));
+const dbDelete = (key) => withStore('readwrite', (st) => st.delete(key));
+const dbClear = () => withStore('readwrite', (st) => st.clear());
+
+/* ============================================================
+   4. 应用状态
+   ============================================================ */
+const state = {
+  all: [],               // 全部记录（含回收站）
+  byKey: new Map(),
+  tab: 'pending',
+  q: '',
+  limit: CONFIG.PAGE_SIZE,
+  lastRaw: '',           // 最近一次进入处理流程的码（2.5s 冷却）
+  lastRawAt: 0,
+  lastAccepted: '',      // 最近一次成功入库的码（画面里一直不动时不再重复报警）
+  audio: null,
+  engineReady: false,
+  detector: null,
+  lastBackupAt: 0,
+};
+try { state.lastBackupAt = Number(localStorage.getItem('lastBackupAt') || 0) || 0; } catch (_) {}
+
+const recKey = (code, no) => `${code || ''}|${no || ''}`;
+
+function setTab(name) {
+  state.tab = name;
+  state.limit = CONFIG.PAGE_SIZE;
+  [...$('#tabs').children].forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
+}
+
+async function reload() {
+  state.all = (await dbGetAll()) || [];
+  state.all.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+  state.byKey = new Map(state.all.map((r) => [r.key, r]));
+  render();
+}
+
+/* ============================================================
+   5. 声音 / 震动 / 提示
+   ============================================================ */
+function ensureAudio() {
+  try {
+    if (!state.audio) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) state.audio = new AC();
+    }
+    if (state.audio && state.audio.state === 'suspended') state.audio.resume();
+  } catch (_) { /* 静默失败：iOS 静音键也不会有声，靠视觉 */ }
+}
+
+function beep(kind) {
+  const ctx = state.audio;
+  if (ctx) {
+    const seq = kind === 'ok' ? [[880, 0, 0.09], [1320, 0.1, 0.12]]
+      : kind === 'dup' ? [[240, 0, 0.16], [180, 0.18, 0.2]]
+      : [[520, 0, 0.1], [520, 0.16, 0.1]];
+    try {
+      const now = ctx.currentTime + 0.01;
+      for (const [freq, delay, dur] of seq) {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = kind === 'dup' ? 'square' : 'sine';
+        o.frequency.value = freq;
+        g.gain.setValueAtTime(0.0001, now + delay);
+        g.gain.exponentialRampToValueAtTime(kind === 'dup' ? 0.25 : 0.16, now + delay + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+        o.connect(g); g.connect(ctx.destination);
+        o.start(now + delay); o.stop(now + delay + dur + 0.02);
+      }
+    } catch (_) {}
+  }
+  try {
+    if (navigator.vibrate) navigator.vibrate(kind === 'dup' ? [90, 60, 90] : kind === 'ok' ? 35 : [60, 40, 60]);
+  } catch (_) {}
+}
+
+let toastTimer = 0;
+function toast(msg, actionText, actionFn, ms = 3200) {
+  const box = $('#toast');
+  $('#toastText').textContent = msg;
+  const btn = $('#toastAction');
+  if (actionText && actionFn) {
+    btn.textContent = actionText;
+    btn.classList.remove('hidden');
+    btn.onclick = () => { hideToast(); actionFn(); };
+  } else {
+    btn.classList.add('hidden');
+    btn.onclick = null;
+  }
+  box.classList.remove('hide');
+  box.style.display = 'flex';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, ms);
+}
+function hideToast() {
+  const box = $('#toast');
+  box.classList.add('hide');
+  clearTimeout(toastTimer);
+}
+
+function flash(kind, html) {
+  const f = $('#flash');
+  f.className = 'ov-flash ' + kind;
+  f.innerHTML = `<div class="msg">${html}</div>`;
+  f.classList.remove('hidden');
+  clearTimeout(flash._t);
+  flash._t = setTimeout(() => f.classList.add('hidden'), 2600);
+}
+const flashHide = () => $('#flash').classList.add('hidden');
+
+/* ============================================================
+   6. 扫码引擎加载
+   ============================================================ */
+function loadScript(url) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = url;
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => { s.remove(); reject(new Error('load failed: ' + url)); };
+    document.head.appendChild(s);
+  });
+}
+
+async function ensureEngine() {
+  if (state.engineReady && state.detector) return state.detector;
+  if (!window.BarcodeDetectionAPI) {
+    let loaded = null;
+    for (const entry of CONFIG.SCANNER_ENTRIES) {
+      try { await loadScript(entry.url); loaded = entry; break; } catch (_) {}
+    }
+    if (!loaded || !window.BarcodeDetectionAPI) {
+      throw new Error('扫码引擎加载失败（CDN 不可达）。\n可以先用「手动粘贴」录入，或换个网络再试。');
+    }
+    try {
+      window.BarcodeDetectionAPI.prepareZXingModule({
+        overrides: {
+          locateFile: (path, prefix) => path.endsWith('.wasm') ? loaded.wasm + path : prefix + path,
+        },
+      });
+    } catch (_) { /* 已初始化过就忽略 */ }
+  }
+  state.detector = new window.BarcodeDetectionAPI.BarcodeDetector({ formats: ['qr_code'] });
+  state.engineReady = true;
+  return state.detector;
+}
+
+/* ============================================================
+   7. 相机扫码
+   ============================================================ */
+const cam = { stream: null, active: false, busy: false, wantOpen: false, timer: 0 };
+
+async function startCamera() {
+  const video = $('#video');
+  $('#scanStatus').textContent = '正在启动相机…';
+  $('#btnRetryCam').classList.add('hidden');
+  try {
+    cam.stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+      },
+    });
+  } catch (err) {
+    const name = (err && err.name) || '';
+    let msg = '相机启动失败：' + (err && err.message ? err.message : name);
+    if (name === 'NotAllowedError') msg = '相机权限被拒绝。\n请到 设置 → Safari → 相机 → 允许，然后刷新页面。';
+    else if (name === 'NotFoundError') msg = '没有找到可用摄像头。';
+    else if (name === 'NotReadableError') msg = '相机被其他 App 占用，请关闭后重试。';
+    $('#scanStatus').textContent = msg.replace(/\n/g, ' ');
+    flash('err', `<b>相机打不开</b>${esc(msg)}<br><br>可先用下方「从相册识别 / 手动粘贴」，或点「重试相机」。`);
+    $('#btnRetryCam').classList.remove('hidden');
+    beep('err');
+    return false;
+  }
+
+  video.srcObject = cam.stream;
+  video.setAttribute('playsinline', '');
+  video.muted = true;
+  try { await video.play(); } catch (_) {}
+
+  // 连续对焦：发票二维码很小，对焦是成败关键
+  try {
+    const track = cam.stream.getVideoTracks()[0];
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    if (caps.focusMode && caps.focusMode.includes('continuous')) {
+      await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+    }
+    const torchBtn = $('#btnTorch');
+    if (caps.torch) {
+      torchBtn.style.display = '';
+      torchBtn.classList.remove('on');
+      torchBtn.onclick = async () => {
+        const on = !torchBtn.classList.contains('on');
+        try {
+          await track.applyConstraints({ advanced: [{ torch: on }] });
+          torchBtn.classList.toggle('on', on);
+        } catch (_) {}
+      };
+    } else {
+      torchBtn.style.display = 'none';
+    }
+  } catch (_) {}
+
+  cam.active = true;
+  $('#scanStatus').textContent = '扫描中…';
+  return true;
+}
+
+/* 重试相机（切后台回来 / 刚才失败过一次） */
+async function retryCamera() {
+  if (cam.active) return;
+  $('#scanStatus').textContent = '重新启动相机…';
+  const ok = await startCamera();
+  if (ok) { cam.active = true; loopScan(); }
+}
+
+function stopCamera() {
+  cam.active = false;
+  clearTimeout(cam.timer);
+  if (cam.stream) {
+    cam.stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+    cam.stream = null;
+  }
+  const v = $('#video');
+  try { v.srcObject = null; } catch (_) {}
+  flashHide();
+}
+
+/* 复用一块画布做「取景框裁剪」，只把框内区域喂给解码器：
+   速度快 2~3 倍，而且框外的干扰二维码不会被误读 */
+const frameCanvas = { c: null, g: null };
+
+function grabFrame(video) {
+  const vw = video.videoWidth || 0;
+  const vh = video.videoHeight || 0;
+  if (!vw || !vh) return null;
+
+  // 取景框在页面上的实际位置 → 换算成视频像素坐标
+  const frameEl = $('.ov-frame');
+  const vr = video.getBoundingClientRect();
+  let cx0 = 0, cy0 = 0, cw = vw, ch = vh;
+
+  if (frameEl) {
+    const fr = frameEl.getBoundingClientRect();
+    // object-fit: cover 的缩放与偏移
+    const scale = Math.max(vr.width / vw, vr.height / vh);
+    const offX = (vw * scale - vr.width) / 2;
+    const offY = (vh * scale - vr.height) / 2;
+    const pad = 0.18; // 框外再放宽一点，手抖也能扫到
+    const padX = fr.width * pad, padY = fr.height * pad;
+    cx0 = (fr.left - vr.left + offX - padX) / scale;
+    cy0 = (fr.top - vr.top + offY - padY) / scale;
+    cw = (fr.width + padX * 2) / scale;
+    ch = (fr.height + padY * 2) / scale;
+
+    cx0 = Math.max(0, Math.round(cx0));
+    cy0 = Math.max(0, Math.round(cy0));
+    cw = Math.min(vw - cx0, Math.round(cw));
+    ch = Math.min(vh - cy0, Math.round(ch));
+    if (cw < 80 || ch < 80) { cx0 = 0; cy0 = 0; cw = vw; ch = vh; }
+  }
+
+  // 解码分辨率上限，太大会拖慢
+  const MAXW = 1280;
+  let dw = cw, dh = ch;
+  if (dw > MAXW) { dh = Math.round(dh * MAXW / dw); dw = MAXW; }
+
+  if (!frameCanvas.c) {
+    frameCanvas.c = document.createElement('canvas');
+    frameCanvas.g = frameCanvas.c.getContext('2d', { willReadFrequently: true });
+  }
+  const c = frameCanvas.c;
+  if (c.width !== dw || c.height !== dh) { c.width = dw; c.height = dh; }
+  try {
+    frameCanvas.g.drawImage(video, cx0, cy0, cw, ch, 0, 0, dw, dh);
+  } catch (_) { return null; }
+  return c;
+}
+
+async function loopScan() {
+  if (!cam.active) return;
+  if (!cam.busy && state.detector) {
+    cam.busy = true;
+    try {
+      const video = $('#video');
+      if (video.readyState >= 2) {
+        const frame = grabFrame(video) || video;
+        const codes = await state.detector.detect(frame);
+        // 一帧里可能有多个二维码，挑第一个像发票明文的
+        const hit = (codes || []).map((c) => c.rawValue).find((v) => v && v.includes(','));
+        if (hit) await onScanned(hit);
+      }
+    } catch (_) { /* 单帧解码异常忽略，下一帧继续 */ }
+    cam.busy = false;
+  }
+  if (cam.active) cam.timer = setTimeout(loopScan, CONFIG.SCAN_INTERVAL);
+}
+
+async function onScanned(raw) {
+  const now = Date.now();
+  if (raw === state.lastRaw && now - state.lastRawAt < CONFIG.COOLDOWN) return;
+  // 画面里二维码一直没动：刚录过的那张，不要反复弹重复警告
+  if (raw === state.lastAccepted && now - state.lastRawAt < 15000) return;
+  state.lastRaw = raw;
+  state.lastRawAt = now;
+  await intake(raw, true);
+}
+
+/* 相册图片识别 */
+async function scanPhoto(file) {
+  try {
+    $('#scanStatus').textContent = '识别图片中…';
+    const det = await ensureEngine();
+    const codes = await det.detect(file);
+    const hit = (codes || []).map((c) => c.rawValue).find((v) => v && v.includes(','));
+    if (!hit) {
+      beep('err');
+      flash('err', '<b>图片里没识别到发票二维码</b>请裁掉多余部分，让二维码更大更清晰再试。\n数电票的动态查验码不含发票字段，需用「手动粘贴」。');
+      return;
+    }
+    await intake(hit, true, 'photo');
+  } catch (err) {
+    beep('err');
+    flash('err', `<b>识别失败</b>${esc(err && err.message ? err.message : String(err))}`);
+  } finally {
+    if (cam.active) $('#scanStatus').textContent = '扫描中…';
+  }
+}
+
+/* ============================================================
+   8. 入库 / 查重
+   ============================================================ */
+function rememberAccepted(raw) {
+  state.lastAccepted = raw;
+  state.lastRaw = raw;
+  state.lastRawAt = Date.now();
+}
+
+async function intake(raw, fromCamera, via) {
+  const parsed = parseInvoiceQR(raw);
+  if (!parsed.ok) {
+    beep('err');
+    if (fromCamera) flash('err', `<b>不是发票二维码</b>${esc(parsed.reason).replace(/\n/g, '<br>')}`);
+    else toast('❌ ' + parsed.reason.split('\n')[0], null, null, 4500);
+    return;
+  }
+
+  const d = parsed.data;
+  const key = recKey(d.invoice_code, d.invoice_no);
+  const existed = state.byKey.get(key);
+
+  // 已在待报销/已归档 → 重复
+  if (existed && !existed.deleted_at) {
+    rememberAccepted(raw);
+    beep('dup');
+    if (fromCamera) {
+      flash('dup', `<b>重复录入</b>${esc(d.invoice_no)}<br>已于 ${esc(fmtDateTime(existed.created_at))} 录入`);
+    } else {
+      toast(`重复：${d.invoice_no}，已于 ${fmtDateTime(existed.created_at)} 录入`, '查看', () => showDetail(key), 5000);
+    }
+    return;
+  }
+
+  // 在回收站 → 直接恢复，避免主键冲突
+  if (existed && existed.deleted_at) {
+    existed.deleted_at = null;
+    await dbPut(existed);
+    await reload();
+    rememberAccepted(raw);
+    beep('ok');
+    if (fromCamera) flash('ok', `<b>已从回收站恢复</b>${esc(d.invoice_no)}`);
+    else toast('已从回收站恢复这张发票');
+    return;
+  }
+
+  const rec = {
+    key,
+    id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)),
+    invoice_no: d.invoice_no,
+    invoice_code: d.invoice_code,
+    invoice_type: d.invoice_type,
+    amount: d.amount,
+    amount_kind: d.amount_kind,
+    invoice_date: d.invoice_date,
+    raw_code: d.raw_code,
+    created_at: Date.now(),
+    archived_at: null,
+    deleted_at: null,
+    source: via === 'photo' ? 'photo' : fromCamera ? 'camera' : 'manual',
+  };
+
+  // 新码优先进入「待报销」，否则用户扫完看不到新记录（已归档列表里没有它）
+  if (!(state.tab === 'pending' && !state.q)) setTab('pending');
+  await dbPut(rec);
+  await reload();
+  rememberAccepted(raw);
+
+  beep('ok');
+  const label = d.amount ? `${money(toCents(d.amount))} (${kindLabel(d.amount_kind)})` : '金额未提供';
+  if (fromCamera) flash('ok', `<b>已录入</b>${esc(d.invoice_no)}<br>${esc(label)}`);
+  else toast(`✅ 已录入 ${d.invoice_no}　${label}`);
+}
+
+/* ============================================================
+   9. 渲染
+   ============================================================ */
+function currentRows() {
+  const q = state.q.trim();
+  return state.all.filter((r) => {
+    if (state.tab === 'trash') { if (!r.deleted_at) return false; }
+    else { if (r.deleted_at) return false; }
+    if (state.tab === 'pending' && r.archived_at) return false;
+    if (state.tab === 'archived' && !r.archived_at) return false;
+    if (q) {
+      const hay = [r.invoice_no, r.invoice_code, r.invoice_date, r.invoice_type].join(' ');
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function render() {
+  const pending = state.all.filter((r) => !r.deleted_at && !r.archived_at);
+  let gross = 0, net = 0, unknown = 0;
+  for (const r of pending) {
+    const c = toCents(r.amount);
+    if (c == null) { unknown++; continue; }
+    if (r.amount_kind === 'gross') gross += c;
+    else if (r.amount_kind === 'net') net += c;
+    else unknown++;
+  }
+  $('#statCount').textContent = String(pending.length) + (unknown ? ` (${unknown}张待补金额)` : '');
+  $('#statGross').textContent = money(gross);
+  $('#statNet').textContent = money(net);
+  const mixed = gross > 0 && net > 0;
+  $('#statGross').style.opacity = mixed ? '1' : '.9';
+  $('#headTotal').textContent = `共 ${state.all.filter((r) => !r.deleted_at).length} 张`;
+  $('#mixTip').classList.toggle('hidden', !mixed);
+  updateBackupTip();
+
+  const rows = currentRows();
+  const box = $('#list');
+  box.innerHTML = '';
+
+  if (!rows.length) {
+    const tips = {
+      pending: '还没有待报销的发票。<br>点下方「扫码录入」开始。',
+      archived: '还没有归档记录。',
+      trash: '回收站是空的。',
+    };
+    box.appendChild(el('div', 'empty')).innerHTML = (state.q ? '没有匹配的记录。' : tips[state.tab]);
+    return;
+  }
+
+  const shown = rows.slice(0, state.limit);
+  const html = shown.map((r) => {
+    const cents = toCents(r.amount);
+    const amountTxt = cents == null ? '金额待补' : money(cents);
+    const badgeCls = r.amount_kind === 'gross' ? 'gross' : r.amount_kind === 'net' ? 'net' : 'warn';
+    const typeTxt = r.invoice_type ? `种类 ${esc(r.invoice_type)}` : '';
+    const actions = r.deleted_at
+      ? `<button class="iconbtn primary" data-act="restore" data-key="${esc(r.key)}">恢复</button>
+         <button class="iconbtn danger" data-act="purge" data-key="${esc(r.key)}">彻底删除</button>`
+      : `<button class="iconbtn" data-act="detail" data-key="${esc(r.key)}">详情</button>
+         <button class="iconbtn ${r.archived_at ? '' : 'primary'}" data-act="${r.archived_at ? 'unarchive' : 'archive'}" data-key="${esc(r.key)}">${r.archived_at ? '取消归档' : '归档'}</button>`;
+    return `<div class="row ${r.deleted_at ? 'tomb' : ''}">
+      <div class="grow">
+        <div class="amt">${esc(amountTxt)} <span class="badge ${badgeCls}">${kindLabel(r.amount_kind)}</span></div>
+        <div class="no">${esc(r.invoice_no)}</div>
+        <div class="meta">
+          <span>开票 ${esc(fmtDateOnly(r.invoice_date))}</span>
+          ${r.invoice_code ? `<span>代码 ${esc(r.invoice_code)}</span>` : ''}
+          ${typeTxt ? `<span>${typeTxt}</span>` : ''}
+          <span>录于 ${esc(fmtDateTime(r.created_at))}</span>
+        </div>
+      </div>
+      <div class="acts">${actions}</div>
+    </div>`;
+  }).join('');
+
+  box.innerHTML = html;
+  if (rows.length > shown.length) {
+    const more = el('button', 'more', `显示更多（还有 ${rows.length - shown.length} 条）`);
+    more.onclick = () => { state.limit += CONFIG.PAGE_SIZE; render(); };
+    box.appendChild(more);
+  }
+  updateBackupTip();
+}
+
+function updateBackupTip() {
+  const tip = $('#backupTip');
+  const last = state.lastBackupAt;
+  const unbacked = state.all.filter((r) => !r.deleted_at && r.created_at > last).length;
+  const days = last ? (Date.now() - last) / 86400000 : Infinity;
+  if (unbacked >= CONFIG.BACKUP_COUNT || days >= CONFIG.BACKUP_DAYS) {
+    $('#backupTipText').innerHTML = last
+      ? `上次备份在 <b>${Math.floor(days)} 天前</b>，之后新增 ${unbacked} 笔。备份文件才是真账本。`
+      : '还没有备份过。手机浏览器数据可能被清理，建议立刻导出一份备份。';
+    tip.classList.remove('hidden');
+  } else {
+    tip.classList.add('hidden');
+  }
+}
+
+/* ============================================================
+   10. 操作：归档 / 删除 / 恢复
+   ============================================================ */
+async function setArchived(key, on) {
+  const r = state.byKey.get(key);
+  if (!r) return;
+  r.archived_at = on ? Date.now() : null;
+  await dbPut(r);
+  await reload();
+  toast(on ? '已归档' : '已取消归档', !on ? null : '撤销', !on ? null : () => setArchived(key, false));
+}
+
+async function softDelete(key) {
+  const r = state.byKey.get(key);
+  if (!r) return;
+  r.deleted_at = Date.now();
+  await dbPut(r);
+  await reload();
+  toast('已移入回收站', '撤销', () => restore(key), 6000);
+}
+
+async function restore(key) {
+  const r = state.byKey.get(key);
+  if (!r) return;
+  r.deleted_at = null;
+  await dbPut(r);
+  await reload();
+  toast('已恢复');
+}
+
+async function purge(key) {
+  if (!confirm('彻底删除后无法恢复，确定吗？')) return;
+  await dbDelete(key);
+  await reload();
+  toast('已彻底删除');
+}
+
+async function purgeTrash() {
+  const n = state.all.filter((r) => r.deleted_at).length;
+  if (!n) { toast('回收站是空的'); return; }
+  if (!confirm(`确定清空回收站里的 ${n} 张发票？此操作无法恢复。`)) return;
+  for (const r of state.all.filter((x) => x.deleted_at)) await dbDelete(r.key);
+  await reload();
+  toast(`已清空 ${n} 条`);
+}
+
+/* ============================================================
+   11. 导出 CSV
+   ============================================================ */
+function csvCell(v) {
+  const s = String(v == null ? '' : v);
+  if (/^[=+\-@\t\r]/.test(s)) return '"\'' + s.replace(/"/g, '""') + '"';
+  return '"' + s.replace(/"/g, '""') + '"';
+}
+
+function buildCSV(rows) {
+  const head = ['序号', '发票号码', '发票代码', '发票种类', '金额', '金额口径', '开票日期', '录入时间', '状态'];
+  const lines = [head.map(csvCell).join(',')];
+  rows.forEach((r, i) => {
+    // 20 位长数字必须用 ="..." 包住：直接写会被 Excel 转成科学计数法并丢掉后几位
+    const noCell = '="' + String(r.invoice_no).replace(/[^\dA-Za-z]/g, '') + '"';
+    const codeCell = r.invoice_code ? '="' + String(r.invoice_code).replace(/[^\dA-Za-z]/g, '') + '"' : '';
+    lines.push([
+      csvCell(i + 1),
+      noCell,
+      codeCell,
+      csvCell(r.invoice_type || ''),
+      csvCell(r.amount === '' || r.amount == null ? '' : r.amount),
+      csvCell(kindLabel(r.amount_kind)),
+      csvCell(fmtDateOnly(r.invoice_date)),
+      csvCell(fmtDateTime(r.created_at)),
+      csvCell(r.archived_at ? '已归档' : '待报销'),
+    ].join(','));
+  });
+  return '\ufeff' + lines.join('\r\n') + '\r\n';
+}
+
+function stamp() {
+  const d = new Date();
+  return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}`;
+}
+
+/* 优先系统分享（iOS 上存到「文件」最稳），失败再退回 <a download> */
+async function saveFile(blob, filename, mime) {
+  let file = null;
+  try { file = new File([blob], filename, { type: mime }); } catch (_) {}
+  if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: filename });
+      return 'shared';
+    } catch (err) {
+      if (err && err.name === 'AbortError') return 'aborted';
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return 'downloaded';
+}
+
+async function exportCSV() {
+  const rows = currentRows();
+  if (!rows.length) { toast('当前列表没有可导出的记录'); return; }
+  const label = { pending: '待报销', archived: '已归档', trash: '回收站' }[state.tab];
+
+  // 不要在导出前弹 confirm：iOS 上会打断用户手势，导致 navigator.share 失败
+  const csv = buildCSV(rows);
+  const name = `invoices-${label}-${stamp()}.csv`;
+  let res;
+  try {
+    res = await saveFile(new Blob([csv], { type: 'text/csv;charset=utf-8' }), name, 'text/csv');
+  } catch (err) {
+    toast('导出失败：' + (err && err.message ? err.message : '未知错误'), null, null, 5000);
+    return;
+  }
+
+  if (res === 'aborted') return;
+  if (res === 'shared') toast(`已导出 ${rows.length} 张（${label}）`, null, null);
+  else toast(`已生成 ${name}（${rows.length} 张，在下载列表里）`);
+
+  if (state.tab === 'pending') {
+    setTimeout(() => {
+      toast(`要把这 ${rows.length} 张标记为「已归档」吗？`, '归档', async () => {
+        for (const r of rows) {
+          if (!r.archived_at) { r.archived_at = Date.now(); await dbPut(r); }
+        }
+        await reload();
+        toast(`已归档 ${rows.length} 张`);
+      }, 8000);
+    }, 700);
+  }
+}
+
+/* ============================================================
+   12. 备份 / 恢复
+   ============================================================ */
+function buildBackup() {
+  const items = state.all.filter((r) => !r.deleted_at).map((r) => ({
+    key: r.key,
+    invoice_no: r.invoice_no,
+    invoice_code: r.invoice_code,
+    invoice_type: r.invoice_type,
+    amount: r.amount,
+    amount_kind: r.amount_kind,
+    invoice_date: r.invoice_date,
+    raw_code: r.raw_code,
+    created_at: r.created_at,
+    archived_at: r.archived_at,
+  }));
+  return {
+    app: 'invoice-scan',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    count: items.length,
+    items,
+  };
+}
+
+async function backupJSON() {
+  const payload = buildBackup();
+  if (!payload.count) { toast('还没有数据可备份'); return; }
+  const name = `invoices-backup-${stamp()}.json`;
+  const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+  const res = await saveFile(blob, name, 'application/json');
+  if (res === 'aborted') return;
+  state.lastBackupAt = Date.now();
+  localStorage.setItem('lastBackupAt', String(state.lastBackupAt));
+  updateBackupTip();
+  if (res === 'shared') toast(`已备份 ${payload.count} 张，请确认已存到「文件 / iCloud 云盘」`);
+  else toast(`已生成 ${name}（在下载列表里）`);
+}
+
+/* ---- 简易 CSV 解析（支持引号/换行/"" 转义） ---- */
+function parseCSV(text) {
+  const src = text.replace(/^\ufeff/, '');
+  const rows = [];
+  let row = [], cell = '', inQ = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inQ) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') { cell += '"'; i++; } else inQ = false;
+      } else cell += ch;
+    } else if (ch === '"') inQ = true;
+    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+    else if (ch === '\r') { /* skip */ }
+    else cell += ch;
+  }
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((c) => String(c).trim() !== ''));
+}
+
+function cleanNumberCell(v) {
+  let s = String(v == null ? '' : v).trim();
+  s = s.replace(/^="(.*)"$/, '$1').replace(/^'/, '').replace(/^=/, '');
+  return s.replace(/\s/g, '');
+}
+
+/* 把 Excel 里可能出现的 ¥1,234.50 / ="770.00" / 770 统一成两位小数字符串 */
+function normalizeAmount(v) {
+  let s = String(v == null ? '' : v).trim();
+  s = s.replace(/^="(.*)"$/, '$1').replace(/^=/, '').replace(/^'/, '')
+       .replace(/[¥￥,，\s]/g, '').replace(/元$/, '');
+  if (!s) return '';
+  if (!/^-?\d+(\.\d+)?$/.test(s)) return '';
+  return Number(s).toFixed(2);
+}
+
+function parseWhen(v) {
+  const s = String(v || '').trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+  if (m) {
+    return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)).getTime();
+  }
+  const t = Date.parse(s);
+  return Number.isFinite(t) ? t : Date.now();
+}
+
+async function importRecords(items) {
+  let added = 0, skipped = 0, invalid = 0;
+  for (const it of items) {
+    const no = String(it.invoice_no || '').trim();
+    if (!no) { invalid++; continue; }
+    const code = String(it.invoice_code || '').trim();
+    const key = recKey(code, no);
+    if (state.byKey.has(key)) { skipped++; continue; }
+    const amount = normalizeAmount(it.amount);
+    const dateRaw = String(it.invoice_date || '').replace(/[-/]/g, '').trim();
+    const rec = {
+      key,
+      id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)),
+      invoice_no: no,
+      invoice_code: code,
+      invoice_type: String(it.invoice_type || ''),
+      amount,
+      amount_kind: it.amount_kind === 'gross' || it.amount_kind === 'net'
+        ? it.amount_kind
+        : (!amount ? 'unknown' : no.length === 20 ? 'gross' : 'net'),
+      invoice_date: dateRaw,
+      raw_code: String(it.raw_code || ''),
+      created_at: Number(it.created_at) || Date.now(),
+      archived_at: it.archived_at || null,
+      deleted_at: null,
+      source: 'import',
+    };
+    await dbPut(rec);
+    state.byKey.set(key, rec);
+    added++;
+  }
+  await reload();
+  return { added, skipped, invalid };
+}
+
+function csvToRecords(text) {
+  const rows = parseCSV(text);
+  if (rows.length < 2) return [];
+  const head = rows[0].map((h) => String(h).trim());
+  const idx = (names) => {
+    for (const n of names) { const i = head.indexOf(n); if (i >= 0) return i; }
+    return -1;
+  };
+  const iNo = idx(['发票号码', 'invoice_no']);
+  const iCode = idx(['发票代码', 'invoice_code']);
+  if (iNo < 0) throw new Error('CSV 里找不到「发票号码」列');
+  const iType = idx(['发票种类', 'invoice_type']);
+  const iAmt = idx(['金额', 'amount']);
+  const iKind = idx(['金额口径', 'amount_kind']);
+  const iDate = idx(['开票日期', 'invoice_date']);
+  const iTime = idx(['录入时间', 'created_at']);
+  const iStat = idx(['状态']);
+
+  const out = [];
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const no = cleanNumberCell(r[iNo]);
+    if (!no) continue;
+    const kindTxt = iKind >= 0 ? String(r[iKind] || '') : '';
+    out.push({
+      invoice_no: no,
+      invoice_code: iCode >= 0 ? cleanNumberCell(r[iCode]) : '',
+      invoice_type: iType >= 0 ? String(r[iType] || '') : '',
+      amount: iAmt >= 0 ? normalizeAmount(String(r[iAmt] || '')) : '',
+      amount_kind: kindTxt.includes('不含税') ? 'net' : kindTxt.includes('含税') ? 'gross' : '',
+      invoice_date: iDate >= 0 ? String(r[iDate] || '').replace(/-/g, '') : '',
+      created_at: iTime >= 0 ? parseWhen(r[iTime]) : Date.now(),
+      archived_at: iStat >= 0 && String(r[iStat] || '').includes('已归档') ? Date.now() : null,
+    });
+  }
+  return out;
+}
+
+async function handleRestoreFile(file) {
+  const text = await file.text();
+  const name = file.name || '';
+  let items = null;
+  try {
+    if (/\.csv$/i.test(name) || text.trimStart().startsWith('序号') || text.includes('发票号码')) {
+      items = csvToRecords(text);
+    } else {
+      const obj = JSON.parse(text);
+      if (Array.isArray(obj)) items = obj;
+      else if (obj && Array.isArray(obj.items)) items = obj.items;
+      else throw new Error('备份文件格式不正确');
+    }
+  } catch (err) {
+    alert('读取失败：' + (err && err.message ? err.message : String(err)));
+    return;
+  }
+  if (!items || !items.length) { alert('文件里没有可导入的记录。'); return; }
+
+  const n = items.length;
+  if (!confirm(`准备导入 ${n} 条记录。\n已存在的（同代码+号码）会自动跳过，不会覆盖。\n\n继续吗？`)) return;
+  const r = await importRecords(items);
+  state.lastBackupAt = Date.now();
+  localStorage.setItem('lastBackupAt', String(state.lastBackupAt));
+  alert(`导入完成：新增 ${r.added} 条，跳过已存在 ${r.skipped} 条${r.invalid ? `，无效 ${r.invalid} 条` : ''}。`);
+}
+
+/* ============================================================
+   13. 弹层：详情 / 更多 / 手动粘贴
+   ============================================================ */
+function openSheet(build) {
+  const mask = $('#sheetMask');
+  const body = $('#sheetBody');
+  body.innerHTML = '';
+  build(body);
+  mask.classList.remove('hidden');
+}
+function closeSheet() { $('#sheetMask').classList.add('hidden'); }
+
+function showDetail(key) {
+  const r = state.byKey.get(key);
+  if (!r) return;
+  openSheet((body) => {
+    body.innerHTML = `<div class="grab"></div>
+      <h2>发票详情</h2>
+      <div class="sub">${r.deleted_at ? '此记录在回收站' : r.archived_at ? '已归档' : '待报销'}</div>
+      <div class="kv"><span class="k">金额</span><span class="v">${esc(r.amount ? money(toCents(r.amount)) : '未提供')} <span class="badge ${r.amount_kind === 'gross' ? 'gross' : r.amount_kind === 'net' ? 'net' : 'warn'}">${kindLabel(r.amount_kind)}</span></span></div>
+      <div class="kv"><span class="k">发票号码</span><span class="v">${esc(r.invoice_no)}</span></div>
+      <div class="kv"><span class="k">发票代码</span><span class="v">${esc(r.invoice_code || '（数电票无代码）')}</span></div>
+      <div class="kv"><span class="k">发票种类</span><span class="v">${esc(r.invoice_type || '—')}</span></div>
+      <div class="kv"><span class="k">开票日期</span><span class="v">${esc(fmtDateOnly(r.invoice_date))}</span></div>
+      <div class="kv"><span class="k">录入时间</span><span class="v">${esc(fmtDateTime(r.created_at))}</span></div>
+      <div class="kv"><span class="k">来源</span><span class="v">${r.source === 'camera' ? '扫码' : r.source === 'photo' ? '相册识别' : r.source === 'import' ? '导入' : '手动'}</span></div>
+      ${r.raw_code ? `<div class="rawbox">${esc(r.raw_code)}</div>` : ''}
+      <div style="display:flex;gap:8px;margin-top:14px">
+        ${r.raw_code ? '<button class="iconbtn" id="dCopy" style="flex:1;padding:11px">复制原始码</button>' : ''}
+        ${r.deleted_at
+          ? `<button class="iconbtn primary" id="dRestore" style="flex:1;padding:11px">从回收站恢复</button>
+             <button class="iconbtn danger" id="dPurge" style="flex:1;padding:11px">彻底删除</button>`
+          : `<button class="iconbtn ${r.archived_at ? '' : 'primary'}" id="dArch" style="flex:1;padding:11px">${r.archived_at ? '取消归档' : '归档'}</button>
+             <button class="iconbtn danger" id="dDel" style="flex:1;padding:11px">删除</button>`}
+      </div>
+      <button class="close">关闭</button>`;
+
+    const bind = (id, fn) => { const n = body.querySelector(id); if (n) n.onclick = fn; };
+    bind('#dCopy', async () => {
+      try { await navigator.clipboard.writeText(r.raw_code); toast('已复制'); }
+      catch (_) { alert(r.raw_code); }
+    });
+    bind('#dArch', async () => { closeSheet(); await setArchived(key, !r.archived_at); });
+    bind('#dDel', async () => { closeSheet(); await softDelete(key); });
+    bind('#dRestore', async () => { closeSheet(); await restore(key); });
+    bind('#dPurge', async () => { closeSheet(); await purge(key); });
+    body.querySelector('.close').onclick = closeSheet;
+  });
+}
+
+function showMore() {
+  openSheet((body) => {
+    const unbacked = state.all.filter((r) => !r.deleted_at && r.created_at > state.lastBackupAt).length;
+    const total = state.all.filter((r) => !r.deleted_at).length;
+    const trashN = state.all.filter((r) => r.deleted_at).length;
+    body.innerHTML = `<div class="grab"></div>
+      <h2>更多</h2>
+      <div class="sub">本机 ${total} 张 · 回收站 ${trashN} 张 · 未备份 ${unbacked} 张</div>
+
+      <button class="item" id="mBackup">备份全部数据<small>建议每周做一次，存到「文件 / iCloud 云盘」</small></button>
+      <button class="item" id="mRestore">从备份 / CSV 恢复<small>已存在的记录会跳过，不会覆盖</small></button>
+      <button class="item" id="mPasteEntry">手动粘贴二维码明文<small>数电票扫码失败时用</small></button>
+      <button class="item" id="mTest">试一段示例明文<small>不联网，仅验证解析是否正常</small></button>
+      <button class="item danger" id="mPurgeTrash">清空回收站<small>${trashN} 张</small></button>
+      <button class="item danger" id="mClear">清空全部本机数据<small>不可恢复，请先备份</small></button>
+
+      <div class="sub" style="margin-top:18px;line-height:1.7">
+        上次备份：${state.lastBackupAt ? esc(fmtDateTime(state.lastBackupAt)) : '从未'}<br>
+        数据存在本机浏览器；换设备 / 换网址前务必先备份。
+      </div>
+      <button class="close">关闭</button>`;
+
+    body.querySelector('#mBackup').onclick = () => { closeSheet(); backupJSON(); };
+    body.querySelector('#mRestore').onclick = () => { closeSheet(); $('#restoreInput').click(); };
+    body.querySelector('#mPasteEntry').onclick = () => { closeSheet(); showPaste(); };
+    body.querySelector('#mTest').onclick = async () => {
+      closeSheet();
+      await intake('01,32,23922000000015868252,0.94,20230804,22D4', false);
+      await intake('01,10,032002300111,12345678,100.00,20261125,1234,ABCD', false);
+    };
+    body.querySelector('#mPurgeTrash').onclick = async () => { closeSheet(); await purgeTrash(); };
+    body.querySelector('#mClear').onclick = async () => {
+      closeSheet();
+      if (!confirm('确定清空全部本机数据？\n包括待报销、已归档和回收站。此操作不可恢复。')) return;
+      if (!confirm('再确认一次：真的要清空吗？')) return;
+      await dbClear();
+      await reload();
+      toast('已清空');
+    };
+    body.querySelector('.close').onclick = closeSheet;
+  });
+}
+
+function showPaste() {
+  openSheet((body) => {
+    body.innerHTML = `<div class="grab"></div>
+      <h2>手动粘贴二维码明文</h2>
+      <div class="sub">把发票二维码解析出的逗号分隔文本贴进来，例如：<br>
+      01,32,23922000000015868252,0.94,20230804,22D4</div>
+      <textarea id="pasteBox" rows="5" style="width:100%;padding:11px;border:1px solid var(--line);border-radius:10px;font:13px/1.5 ui-monospace,Menlo,monospace;resize:vertical" placeholder="01,32,..."></textarea>
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <button class="iconbtn primary" id="pOk" style="flex:1;padding:12px">解析并录入</button>
+        <button class="iconbtn" id="pCancel" style="flex:1;padding:12px">取消</button>
+      </div>`;
+    body.querySelector('#pCancel').onclick = closeSheet;
+    body.querySelector('#pOk').onclick = async () => {
+      const v = body.querySelector('#pasteBox').value.trim();
+      if (!v) return;
+      closeSheet();
+      await intake(v, false);
+    };
+  });
+}
+
+/* ============================================================
+   14. 事件绑定
+   ============================================================ */
+function bindEvents() {
+  // 标签页
+  $('#tabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-tab]');
+    if (!btn) return;
+    setTab(btn.dataset.tab);
+    render();
+  });
+
+  // 搜索
+  let qTimer = 0;
+  $('#q').addEventListener('input', (e) => {
+    clearTimeout(qTimer);
+    const v = e.target.value;
+    qTimer = setTimeout(() => { state.q = v; state.limit = CONFIG.PAGE_SIZE; render(); }, 180);
+  });
+
+  // 列表操作（事件委托）
+  $('#list').addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-act]');
+    if (btn) {
+      const key = btn.dataset.key;
+      const act = btn.dataset.act;
+      if (act === 'detail') showDetail(key);
+      else if (act === 'archive') await setArchived(key, true);
+      else if (act === 'unarchive') await setArchived(key, false);
+      else if (act === 'restore') await restore(key);
+      else if (act === 'purge') await purge(key);
+      return;
+    }
+    const row = e.target.closest('.row');
+    if (row) {
+      const no = row.querySelector('.no')?.textContent || '';
+      const rec = state.all.find((r) => r.invoice_no === no && !r.deleted_at);
+      if (rec) showDetail(rec.key);
+    }
+  });
+
+  // 扫码
+  $('#btnScan').addEventListener('click', async () => {
+    ensureAudio();
+    $('#scanner').classList.remove('hidden');
+    cam.wantOpen = true;
+    $('#btnRetryCam').classList.add('hidden');
+
+    // 相机必须在这次点击的同步链里先启动，否则 iOS 可能静默拒绝
+    const camPromise = startCamera();
+    $('#scanStatus').textContent = '加载扫码组件…';
+
+    let engineErr = null;
+    try { await ensureEngine(); } catch (err) { engineErr = err; }
+
+    const camOk = await camPromise;
+
+    // 用户可能在等相机授权时已经关掉了扫码界面
+    if (!cam.wantOpen) { stopCamera(); return; }
+
+    if (engineErr) {
+      cam.wantOpen = false;
+      stopCamera();
+      $('#scanStatus').textContent = '组件加载失败';
+      flash('err', `<b>扫码组件加载失败</b>${esc(engineErr.message).replace(/\n/g, '<br>')}`);
+      return;
+    }
+    if (camOk) {
+      $('#scanStatus').textContent = '扫描中…';
+      cam.active = true;
+      loopScan();
+    }
+  });
+
+  $('#btnCloseScan').onclick = () => {
+    cam.wantOpen = false;
+    stopCamera();
+    $('#scanner').classList.add('hidden');
+  };
+
+  $('#btnPhoto').onclick = () => $('#fileInput').click();
+
+  $('#btnRetryCam').onclick = async () => {
+    ensureAudio();
+    cam.wantOpen = true;
+    $('#btnRetryCam').classList.add('hidden');
+    try { await ensureEngine(); } catch (err) {
+      flash('err', `<b>扫码组件加载失败</b>${esc(err.message).replace(/\n/g, '<br>')}`);
+      return;
+    }
+    await retryCamera();
+  };
+
+  $('#btnPaste').onclick = () => {
+    stopCamera();
+    $('#scanner').classList.add('hidden');
+    cam.wantOpen = false;
+    showPaste();
+  };
+
+  $('#fileInput').addEventListener('change', async (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    try { await ensureEngine(); } catch (err) {
+      alert(err.message); return;
+    }
+    await scanPhoto(f);
+  });
+
+  // 导出 / 更多
+  $('#btnExport').onclick = exportCSV;
+  $('#btnMore').onclick = showMore;
+  $('#btnBackupNow').onclick = backupJSON;
+
+  // 弹层遮罩
+  $('#sheetMask').addEventListener('click', (e) => {
+    if (e.target.id === 'sheetMask') closeSheet();
+  });
+
+  // 隐藏文件输入（恢复）
+  $('#restoreInput').addEventListener('change', async (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (f) await handleRestoreFile(f);
+  });
+
+  // 切后台：相机 track 会死，彻底重建
+  document.addEventListener('visibilitychange', async () => {
+    if (document.hidden) {
+      stopCamera();
+    } else if (cam.wantOpen) {
+      await retryCamera();
+    }
+  });
+
+  // 页面卸载提醒（有未备份数据时）
+  window.addEventListener('beforeunload', () => {
+    stopCamera();
+  });
+
+  // 全局兜底：避免未捕获异常让页面「看起来卡住」
+  window.addEventListener('error', (e) => {
+    console.error(e.error || e.message);
+  });
+}
+
+/* ============================================================
+   15. 启动
+   ============================================================ */
+async function boot() {
+  bindEvents();
+  try {
+    db = await openDB();
+    await reload();
+  } catch (err) {
+    $('#errTip').classList.remove('hidden');
+    $('#errTipText').innerHTML = '本机存储不可用（可能是无痕模式）：' + esc(String(err && err.message || err))
+      + '<br>请关闭无痕模式，或在 Safari 设置里允许网站存储。';
+    return;
+  }
+
+  // 请求持久化存储，降低被系统清理的概率（iOS 支持有限，失败也无妨）
+  try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (_) {}
+
+  // 预加载扫码引擎（失败不影响使用，扫码时会再试）
+  setTimeout(() => { ensureEngine().catch(() => {}); }, 1200);
+}
+
+document.addEventListener('DOMContentLoaded', boot);
+</script>
+
+<!-- 恢复用的隐藏文件选择器（放在 body 末尾，避免被 innerHTML 清掉） -->
+<input id="restoreInput" type="file" accept=".json,.csv,application/json,text/csv" class="hidden">
+
+</body>
+</html>
